@@ -1,0 +1,54 @@
+{
+  "project_info": {
+    "project_number": "806926798179",
+    "project_id": "assistme-586a6",
+    "storage_bucket": "assistme-586a6.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:806926798179:android:5bf60e6866a931537f9756",
+        "android_client_info": {
+          "package_name": "com.example.assistme"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "806926798179-i9rfmkmulido4h5rqln9tvq5r9mk9e0c.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.assistme",
+            "certificate_hash": "d20b0648e0118c0adb962079a08bd76523385ced"
+          }
+        },
+        {
+          "client_id": "806926798179-9sirv5bbf7f0p54p9tpmsmmj0qsahqsh.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBEWqeMEO3q14Wd0kZN6G82oua5voULkEk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "806926798179-9sirv5bbf7f0p54p9tpmsmmj0qsahqsh.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "806926798179-v6ai3c5kjguvn8ogk6rpnj7b7t891oa5.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.assistiveAppForPeopleWithDisabilities"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
