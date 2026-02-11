@@ -19,7 +19,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   bool _objectDetectionAlerts = true;
   bool _navigationUpdates = true;
   bool _soundNotifications = true;
-  bool _videoRelayCalls = true;
 
   @override
   Widget build(BuildContext context) {
@@ -169,14 +168,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     'Sound notifications ${value ? 'enabled' : 'disabled'}',
                   );
                 }),
-                _buildSimpleToggle('Video Relay Calls', _videoRelayCalls, (
-                  value,
-                ) {
-                  setState(() => _videoRelayCalls = value);
-                  _showSnackBar(
-                    'Video relay calls ${value ? 'enabled' : 'disabled'}',
-                  );
-                }, isLast: true),
               ],
             ),
             const SizedBox(height: 24),

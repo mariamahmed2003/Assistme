@@ -87,7 +87,7 @@ class _SplashScreenState extends State<SplashScreen>
                           ],
                         ),
                         child: const Icon(
-                          Icons.hearing,
+                          Icons.visibility,
                           size: 60,
                           color: Color(0xFF4461F2),
                         ),

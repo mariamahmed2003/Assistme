@@ -12,15 +12,10 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
   late FlutterTts _flutterTts;
   double _speechSpeed = 1.0;
   double _speechVolume = 0.8;
-  String _selectedVoice = 'emma';
+  double _speechPitch = 1.0;
   bool _isSpeaking = false;
-
-  final List<Map<String, String>> _voices = [
-    {'id': 'emma', 'name': 'Emma (Female)', 'language': 'English US'},
-    {'id': 'james', 'name': 'James (Male)', 'language': 'English US'},
-    {'id': 'sophia', 'name': 'Sophia (Female)', 'language': 'English UK'},
-    {'id': 'oliver', 'name': 'Oliver (Male)', 'language': 'English UK'},
-  ];
+  List<dynamic> _availableVoices = [];
+  Map<String, dynamic>? _selectedSystemVoice;
 
   @override
   void initState() {
@@ -28,7 +23,7 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
     _initTts();
   }
 
-  void _initTts() {
+  void _initTts() async {
     _flutterTts = FlutterTts();
 
     _flutterTts.setStartHandler(() {
@@ -51,25 +46,64 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
         SnackBar(content: Text('Error: $msg'), backgroundColor: Colors.red),
       );
     });
+
+    // Get available voices from the device
+    try {
+      _availableVoices = await _flutterTts.getVoices;
+
+      // Try to find a high-quality female voice (like Siri)
+      // Priority: Samantha (iOS), then other premium female voices
+      var preferredVoice = _availableVoices.firstWhere(
+        (voice) {
+          final voiceName = voice['name'].toString().toLowerCase();
+          return voiceName.contains('samantha') || voiceName.contains('siri');
+        },
+        orElse: () {
+          // If Samantha/Siri not found, look for any premium female voice
+          return _availableVoices.firstWhere((voice) {
+            final voiceName = voice['name'].toString().toLowerCase();
+            final locale = voice['locale'].toString().toLowerCase();
+            return locale.contains('en-us') &&
+                (voiceName.contains('female') ||
+                    voiceName.contains('karen') ||
+                    voiceName.contains('victoria') ||
+                    voiceName.contains('allison'));
+          }, orElse: () => _availableVoices.first);
+        },
+      );
+
+      _selectedSystemVoice = preferredVoice;
+      await _setDefaultVoice();
+      setState(() {});
+    } catch (e) {
+      print('Error getting voices: $e');
+    }
+  }
+
+  Future<void> _setDefaultVoice() async {
+    try {
+      if (_selectedSystemVoice != null) {
+        await _flutterTts.setLanguage('en-US');
+        await _flutterTts.setVoice({
+          "name": _selectedSystemVoice!['name'],
+          "locale": _selectedSystemVoice!['locale'],
+        });
+        print('Using voice: ${_selectedSystemVoice!['name']}');
+      }
+    } catch (e) {
+      print('Error setting voice: $e');
+    }
   }
 
   Future<void> _testVoice() async {
     try {
+      await _setDefaultVoice();
       await _flutterTts.setVolume(_speechVolume);
       await _flutterTts.setSpeechRate(_speechSpeed);
-      await _flutterTts.setPitch(1.0);
+      await _flutterTts.setPitch(_speechPitch);
 
-      // Set language based on selected voice
-      if (_selectedVoice == 'emma' || _selectedVoice == 'james') {
-        await _flutterTts.setLanguage('en-US');
-      } else {
-        await _flutterTts.setLanguage('en-GB');
-      }
-
-      String voiceName =
-          _voices.firstWhere((v) => v['id'] == _selectedVoice)['name']!;
       await _flutterTts.speak(
-        'Hello! This is $voiceName speaking at ${_speechSpeed.toStringAsFixed(1)} times speed. How do I sound?',
+        'Hello! I am your virtual assistant. How can I help you today?',
       );
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -102,6 +136,68 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // Voice Info Card
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF4461F2), Color(0xFF9333EA)],
+                ),
+                borderRadius: BorderRadius.circular(16),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF4461F2).withOpacity(0.3),
+                    blurRadius: 15,
+                    offset: const Offset(0, 5),
+                  ),
+                ],
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 60,
+                    height: 60,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.2),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.record_voice_over,
+                      color: Colors.white,
+                      size: 30,
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Assistant Voice',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          _selectedSystemVoice != null
+                              ? _selectedSystemVoice!['name']
+                              : 'System Default',
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: Colors.white.withOpacity(0.9),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 24),
+
             // Speech Speed
             Container(
               padding: const EdgeInsets.all(20),
@@ -118,34 +214,54 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Speech Speed',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  Row(
+                    children: const [
+                      Icon(Icons.speed, color: Color(0xFF4461F2), size: 24),
+                      SizedBox(width: 12),
+                      Text(
+                        'Speech Speed',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 16),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: const [
-                      Text('Slow', style: TextStyle(color: Colors.grey)),
-                      Text('Fast', style: TextStyle(color: Colors.grey)),
+                      Text('0.5x', style: TextStyle(color: Colors.grey)),
+                      Text('2.0x', style: TextStyle(color: Colors.grey)),
                     ],
                   ),
                   Slider(
                     value: _speechSpeed,
                     min: 0.5,
                     max: 2.0,
-                    divisions: 6,
+                    divisions: 15,
                     onChanged: (value) {
                       setState(() => _speechSpeed = value);
                     },
                     activeColor: const Color(0xFF4461F2),
                   ),
                   Center(
-                    child: Text(
-                      'Speed: ${_speechSpeed.toStringAsFixed(1)}x',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF4461F2).withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        '${_speechSpeed.toStringAsFixed(1)}x',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF4461F2),
+                        ),
                       ),
                     ),
                   ),
@@ -170,14 +286,27 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Speech Volume',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  Row(
+                    children: const [
+                      Icon(Icons.volume_up, color: Color(0xFF4461F2), size: 24),
+                      SizedBox(width: 12),
+                      Text(
+                        'Speech Volume',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 16),
                   Row(
                     children: [
-                      const Icon(Icons.volume_up, color: Colors.grey),
+                      const Icon(
+                        Icons.volume_mute,
+                        color: Colors.grey,
+                        size: 20,
+                      ),
                       Expanded(
                         child: Slider(
                           value: _speechVolume,
@@ -187,22 +316,37 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
                           activeColor: const Color(0xFF4461F2),
                         ),
                       ),
-                      Text(
+                      const Icon(Icons.volume_up, color: Colors.grey, size: 20),
+                    ],
+                  ),
+                  Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF4461F2).withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
                         '${(_speechVolume * 100).toInt()}%',
                         style: const TextStyle(
-                          fontWeight: FontWeight.bold,
                           fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF4461F2),
                         ),
                       ),
-                    ],
+                    ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
 
-            // Voice Type
+            // Speech Pitch
             Container(
+              padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(16),
@@ -216,104 +360,57 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Padding(
-                    padding: EdgeInsets.all(20),
-                    child: Text(
-                      'Voice Type',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
+                  Row(
+                    children: const [
+                      Icon(Icons.tune, color: Color(0xFF4461F2), size: 24),
+                      SizedBox(width: 12),
+                      Text(
+                        'Voice Pitch',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: const [
+                      Text('Lower', style: TextStyle(color: Colors.grey)),
+                      Text('Higher', style: TextStyle(color: Colors.grey)),
+                    ],
+                  ),
+                  Slider(
+                    value: _speechPitch,
+                    min: 0.5,
+                    max: 2.0,
+                    divisions: 15,
+                    onChanged: (value) {
+                      setState(() => _speechPitch = value);
+                    },
+                    activeColor: const Color(0xFF4461F2),
+                  ),
+                  Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF4461F2).withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        _speechPitch.toStringAsFixed(1),
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF4461F2),
+                        ),
                       ),
                     ),
                   ),
-                  ..._voices.asMap().entries.map((entry) {
-                    final index = entry.key;
-                    final voice = entry.value;
-                    final isSelected = _selectedVoice == voice['id'];
-                    final isLast = index == _voices.length - 1;
-
-                    return InkWell(
-                      onTap:
-                          () => setState(() => _selectedVoice = voice['id']!),
-                      child: Container(
-                        padding: const EdgeInsets.all(20),
-                        decoration: BoxDecoration(
-                          color:
-                              isSelected
-                                  ? const Color(0xFF4461F2).withOpacity(0.05)
-                                  : Colors.white,
-                          border:
-                              isLast
-                                  ? null
-                                  : Border(
-                                    bottom: BorderSide(
-                                      color: Colors.grey[200]!,
-                                    ),
-                                  ),
-                          borderRadius:
-                              isLast
-                                  ? const BorderRadius.vertical(
-                                    bottom: Radius.circular(16),
-                                  )
-                                  : null,
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                color:
-                                    isSelected
-                                        ? const Color(0xFF4461F2)
-                                        : Colors.grey[300],
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                Icons.mic,
-                                color:
-                                    isSelected
-                                        ? Colors.white
-                                        : Colors.grey[600],
-                                size: 20,
-                              ),
-                            ),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    voice['name']!,
-                                    style: TextStyle(
-                                      fontSize: 16,
-                                      fontWeight:
-                                          isSelected
-                                              ? FontWeight.bold
-                                              : FontWeight.w500,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    voice['language']!,
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      color: Colors.grey,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            if (isSelected)
-                              const Icon(
-                                Icons.check_circle,
-                                color: Color(0xFF4461F2),
-                              ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }).toList(),
                 ],
               ),
             ),
@@ -326,10 +423,20 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
                   colors: [Color(0xFF4461F2), Color(0xFF9333EA)],
                 ),
                 borderRadius: BorderRadius.circular(16),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF4461F2).withOpacity(0.3),
+                    blurRadius: 15,
+                    offset: const Offset(0, 5),
+                  ),
+                ],
               ),
               child: ElevatedButton.icon(
                 onPressed: _isSpeaking ? null : _testVoice,
-                icon: Icon(_isSpeaking ? Icons.stop : Icons.volume_up),
+                icon: Icon(
+                  _isSpeaking ? Icons.stop_circle : Icons.play_circle_filled,
+                  size: 28,
+                ),
                 label: Text(
                   _isSpeaking ? 'Speaking...' : 'Test Voice',
                   style: const TextStyle(
@@ -341,7 +448,7 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
                   backgroundColor: Colors.transparent,
                   shadowColor: Colors.transparent,
                   disabledBackgroundColor: Colors.transparent,
-                  minimumSize: const Size(double.infinity, 56),
+                  minimumSize: const Size(double.infinity, 60),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16),
                   ),
