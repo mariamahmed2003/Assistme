@@ -31,13 +31,18 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
   List<Detection> _detections = [];
 
   int _frameCount = 0;
-  static const int _skipFrames = 2; // Reduced for faster detection
+  static const int _skipFrames = 3; // Optimized for balance
 
-  // Detection tracking
-  Map<String, int> _detectionCount = {};
-  Map<String, DateTime> _lastDetectionTime = {};
+  // Enhanced detection tracking with confidence scoring
+  Map<String, DetectionHistory> _detectionHistory = {};
   String _lastSpokenText = '';
   DateTime _lastSpeechTime = DateTime.now();
+
+  // Consensus tracking - require multiple frames to confirm
+  static const int _minConfirmationFrames = 5;
+  static const double _highConfidenceThreshold = 0.65;
+  static const double _mediumConfidenceThreshold = 0.50;
+  static const double _lowConfidenceThreshold = 0.35;
 
   @override
   void initState() {
@@ -78,23 +83,23 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
     try {
       print('🔧 Initializing ML Kit...');
 
-      // Initialize Face Detector for people detection
+      // Initialize Face Detector for accurate people detection
       _faceDetector = FaceDetector(
         options: FaceDetectorOptions(
           enableClassification: true,
           enableTracking: true,
           enableLandmarks: true,
-          minFaceSize: 0.1, // Lower threshold to detect faces at distance
+          minFaceSize: 0.15, // Balanced threshold
           performanceMode: FaceDetectorMode.accurate,
         ),
       );
 
-      // CRITICAL: Higher confidence threshold for accurate detection
+      // Optimized confidence threshold
       final options = ImageLabelerOptions(
-        confidenceThreshold: 0.50, // Higher for more accuracy
+        confidenceThreshold: 0.40, // Balanced for accuracy
       );
       _imageLabeler = ImageLabeler(options: options);
-      print('✅ Image labeler initialized with threshold 0.50');
+      print('✅ Image labeler initialized with threshold 0.40');
 
       if (mounted) {
         setState(() => _detectedObjects = 'ML Kit Ready ✓');
@@ -122,7 +127,7 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
 
       _cameraController = CameraController(
         camera,
-        ResolutionPreset.high, // Higher resolution for better accuracy
+        ResolutionPreset.high,
         enableAudio: false,
         imageFormatGroup: ImageFormatGroup.nv21,
       );
@@ -156,8 +161,7 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
     setState(() {
       _isDetecting = true;
       _detectedObjects = 'Starting...';
-      _detectionCount.clear();
-      _lastDetectionTime.clear();
+      _detectionHistory.clear();
     });
 
     print('🎯 Detection started');
@@ -200,7 +204,10 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
 
     try {
       await _cameraController?.stopImageStream();
-      setState(() => _detections.clear());
+      setState(() {
+        _detections.clear();
+        _detectionHistory.clear();
+      });
       print('✅ Detection stopped');
       await _speak('Detection stopped');
     } catch (e) {
@@ -215,13 +222,23 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
       final inputImage = _convertToInputImage(image);
       if (inputImage == null) return;
 
+      List<Detection> currentFrameDetections = [];
+      Set<String> detectedLabels = {};
+
       // Detect people using face detection
-      List<String> peopleDetections = [];
       if (_faceDetector != null) {
         final faces = await _faceDetector!.processImage(inputImage);
         for (var face in faces) {
-          final personDesc = _analyzePersonFromFace(face);
-          peopleDetections.add(personDesc);
+          // Only include faces with sufficient confidence
+          if (_isFaceValid(face)) {
+            final personDesc = _analyzePersonFromFace(face);
+            if (!detectedLabels.contains(personDesc)) {
+              currentFrameDetections.add(
+                Detection(label: personDesc, confidence: 0.90),
+              );
+              detectedLabels.add(personDesc);
+            }
+          }
         }
       }
 
@@ -230,128 +247,171 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
 
       if (!mounted || !_isDetecting) return;
 
-      Map<String, double> currentDetections = {};
-      List<Detection> detectionResults = [];
-
-      // Add people detections
-      for (var person in peopleDetections) {
-        currentDetections[person] = 0.95;
-        detectionResults.add(Detection(label: person, confidence: 0.95));
-      }
-
-      // Process ALL labels with lower threshold
+      // Process labels with intelligent filtering
       for (var label in labels) {
-        if (label.confidence >= 0.3) {
-          // Even lower threshold
-          final formattedLabel = _formatLabel(label.label);
+        final formattedLabel = _formatLabel(label.label);
 
-          // Skip ONLY truly useless labels
-          if (_shouldSkipLabel(formattedLabel)) {
-            continue;
-          }
+        // Skip invalid or unwanted labels
+        if (_shouldSkipLabel(formattedLabel)) {
+          continue;
+        }
 
+        // Skip if already detected in this frame
+        if (detectedLabels.contains(formattedLabel)) {
+          continue;
+        }
+
+        // Apply confidence-based filtering
+        if (_isValidDetection(formattedLabel, label.confidence)) {
           print(
             '🏷️ Detected: $formattedLabel (${(label.confidence * 100).toInt()}%)',
           );
 
-          if (formattedLabel.isNotEmpty &&
-              !currentDetections.containsKey(formattedLabel)) {
-            currentDetections[formattedLabel] = label.confidence;
-            detectionResults.add(
-              Detection(label: formattedLabel, confidence: label.confidence),
-            );
-          }
+          currentFrameDetections.add(
+            Detection(label: formattedLabel, confidence: label.confidence),
+          );
+          detectedLabels.add(formattedLabel);
         }
       }
 
-      // Update detection history
-      _updateDetectionHistory(currentDetections);
+      // Update detection history with consensus tracking
+      _updateDetectionHistory(currentFrameDetections);
 
-      // Get stable detections
-      final stableDetections = _getStableDetections();
+      // Get validated stable detections
+      final validatedDetections = _getValidatedDetections();
 
       if (mounted) {
         setState(() {
-          _detections = detectionResults;
+          _detections = currentFrameDetections;
 
-          if (stableDetections.isEmpty) {
+          if (validatedDetections.isEmpty) {
             _detectedObjects = 'Scanning...';
           } else {
-            _detectedObjects = stableDetections.entries
-                .take(5) // Show TOP 5 most confident
+            _detectedObjects = validatedDetections.entries
+                .take(6) // Show top 6 most reliable
                 .map((entry) {
-                  final count = _detectionCount[entry.key] ?? 0;
-                  final marker =
-                      count >= 7
-                          ? '✓✓✓'
-                          : count >= 5
-                          ? '✓✓'
-                          : '✓';
-                  return '${entry.key} $marker';
+                  final history = _detectionHistory[entry.key]!;
+                  final reliability = _getReliabilityIndicator(history);
+                  return '${entry.key} $reliability';
                 })
                 .join('\n');
 
-            print('🎯 Stable: ${stableDetections.keys.take(5).join(", ")}');
+            print(
+              '✅ Validated: ${validatedDetections.keys.take(6).join(", ")}',
+            );
           }
         });
       }
 
-      // Speak stable detections
-      if (stableDetections.isNotEmpty && !_isSpeaking) {
-        final now = DateTime.now();
-        final textToSpeak = stableDetections.keys
-            .take(3)
-            .join(', '); // Top 3 only
-
-        if (textToSpeak != _lastSpokenText &&
-            now.difference(_lastSpeechTime).inSeconds > 5) {
-          // Speak less frequently
-          _lastSpokenText = textToSpeak;
-          _lastSpeechTime = now;
-          _isSpeaking = true;
-
-          try {
-            await _flutterTts.speak(textToSpeak);
-            await Future.delayed(
-              Duration(milliseconds: textToSpeak.length * 80),
-            );
-          } catch (e) {
-            print('TTS error: $e');
-          } finally {
-            _isSpeaking = false;
-          }
-        }
-      }
+      // Speak validated detections
+      await _speakDetections(validatedDetections);
     } catch (e) {
       print('❌ Detection error: $e');
     }
   }
 
+  bool _isFaceValid(Face face) {
+    // Ensure face is of sufficient size and quality
+    final faceArea = face.boundingBox.width * face.boundingBox.height;
+    if (_cameraController == null) return false;
+
+    final previewSize = _cameraController!.value.previewSize;
+    if (previewSize == null) return false;
+
+    final totalArea = previewSize.width * previewSize.height;
+    final relativeSize = faceArea / totalArea;
+
+    // Face should occupy at least 2% of frame
+    return relativeSize > 0.02;
+  }
+
+  bool _isValidDetection(String label, double confidence) {
+    // High-priority objects (always include if confidence is reasonable)
+    final highPriorityObjects = {
+      'Person',
+      'Man',
+      'Woman',
+      'Child',
+      'Boy',
+      'Girl',
+      'Phone',
+      'Laptop',
+      'Computer',
+      'Television',
+      'Monitor',
+      'Chair',
+      'Table',
+      'Desk',
+      'Couch',
+      'Bed',
+      'Car',
+      'Bicycle',
+      'Motorcycle',
+      'Book',
+      'Bottle',
+      'Cup',
+      'Glass',
+    };
+
+    if (highPriorityObjects.contains(label)) {
+      return confidence >= _lowConfidenceThreshold;
+    }
+
+    // Medium-priority objects
+    final mediumPriorityObjects = {
+      'Door',
+      'Window',
+      'Stairs',
+      'Plant',
+      'Clock',
+      'Bag',
+      'Backpack',
+      'Umbrella',
+      'Hat',
+      'Glasses',
+      'Food',
+      'Plate',
+      'Bowl',
+      'Fork',
+      'Knife',
+      'Spoon',
+    };
+
+    if (mediumPriorityObjects.contains(label)) {
+      return confidence >= _mediumConfidenceThreshold;
+    }
+
+    // All other objects need high confidence
+    return confidence >= _highConfidenceThreshold;
+  }
+
   String _analyzePersonFromFace(Face face) {
+    if (_cameraController == null) return 'Person';
+
+    final previewSize = _cameraController!.value.previewSize;
+    if (previewSize == null) return 'Person';
+
     final faceSize = face.boundingBox.width * face.boundingBox.height;
     final smileProb = face.smilingProbability ?? 0.0;
 
-    final relativeSize =
-        faceSize /
-        (_cameraController!.value.previewSize!.width *
-            _cameraController!.value.previewSize!.height);
+    final relativeSize = faceSize / (previewSize.width * previewSize.height);
 
     String ageGroup;
     String gender;
 
-    // Estimate age from face size
-    if (relativeSize < 0.05) {
+    // Improved age estimation
+    if (relativeSize < 0.04) {
       ageGroup = 'child';
-    } else if (relativeSize > 0.25) {
+    } else if (relativeSize > 0.20) {
       ageGroup = 'adult';
     } else {
       ageGroup = 'young';
     }
 
-    // Estimate gender from face landmarks
+    // Gender estimation
     gender = _estimateGender(face);
 
-    // Combine age and gender
+    // Build description
     String description;
     if (ageGroup == 'child') {
       description =
@@ -376,7 +436,7 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
               : 'Person';
     }
 
-    if (smileProb > 0.7) {
+    if (smileProb > 0.75) {
       description += ' smiling';
     }
 
@@ -386,9 +446,8 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
   String _estimateGender(Face face) {
     final leftEye = face.landmarks[FaceLandmarkType.leftEye];
     final rightEye = face.landmarks[FaceLandmarkType.rightEye];
-    final nose = face.landmarks[FaceLandmarkType.noseBase];
 
-    if (leftEye == null || rightEye == null || nose == null) {
+    if (leftEye == null || rightEye == null) {
       return 'person';
     }
 
@@ -396,9 +455,9 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
     final faceWidth = face.boundingBox.width;
     final widthRatio = eyeDistance / faceWidth;
 
-    if (widthRatio > 0.38) {
+    if (widthRatio > 0.40) {
       return 'male';
-    } else if (widthRatio < 0.35) {
+    } else if (widthRatio < 0.33) {
       return 'female';
     }
 
@@ -406,104 +465,74 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
   }
 
   bool _shouldSkipLabel(String label) {
+    if (label.isEmpty || label.length < 2) return true;
+
     final lowerLabel = label.toLowerCase();
 
-    // Skip these unwanted categories
-    final skipWords = [
-      'unknown',
-      'snapshot',
-      'photograph',
-      'photo',
-      'image',
-      'screenshot',
-      'font',
-      'text',
-      'rectangle',
-      'circle',
-      'line',
-      'square',
-      'triangle',
-      'shape',
-      'design',
-      'pattern',
-      'graphic',
-      // Vague/Generic terms
-      'thing',
-      'object',
-      'item',
-      'stuff',
-      'product',
-      'goods',
-      // Materials - NOT WANTED
-      'metal',
-      'steel',
-      'aluminum',
-      'wood',
-      'wooden',
-      'plastic',
-      'fabric',
-      'cloth',
-      'leather',
-      'stone',
-      'brick',
-      'concrete',
-      'flesh',
-      'skin',
-      'paper',
-      // Animals - NOT IN YOUR ENVIRONMENT
-      'cat',
-      'dog',
-      'puppy',
-      'kitten',
-      'bird',
-      'fish',
-      'horse',
-      'cow',
-      'sheep',
-      'rabbit',
-      'mouse',
-      'hamster',
-      'snake',
-      'lizard',
-      'turtle',
-      'insect',
-      'butterfly',
-      'animal',
-      'pet',
-      'mammal',
-      'carnivore',
-      'canine',
-      'feline',
-      // Musical Instruments - NOT IN YOUR ENVIRONMENT
-      'guitar',
-      'piano',
-      'keyboard instrument',
-      'drum',
-      'violin',
-      'flute',
-      'saxophone',
-      'trumpet',
-      'cello',
-      'bass',
-      'microphone',
-      'speaker',
-      'musical instrument',
-      'string instrument',
-      'wind instrument',
-      // Generic building terms - NOT WANTED
-      'building',
-      'house',
-      'home',
-      'architecture',
-      'skyscraper',
-      'tower',
-      'bridge',
-      'roof',
-      // Keep these: door, window, wall, floor, ceiling, stairs, room, office
+    // Comprehensive skip list for trash/irrelevant detections
+    final skipPatterns = [
+      // Meta/Generic
+      'unknown', 'object', 'thing', 'item', 'stuff', 'product', 'goods',
+
+      // Image-related
+      'snapshot', 'photograph', 'photo', 'image', 'screenshot', 'picture',
+
+      // Shapes and design
+      'font', 'text', 'rectangle', 'circle', 'line', 'square', 'triangle',
+      'shape', 'design', 'pattern', 'graphic', 'icon', 'logo', 'symbol',
+
+      // Raw materials (not objects)
+      'metal', 'steel', 'aluminum', 'aluminium', 'iron', 'copper', 'bronze',
+      'wood', 'wooden', 'timber', 'plastic', 'rubber', 'vinyl',
+      'fabric', 'cloth', 'textile', 'cotton', 'silk', 'wool',
+      'leather', 'stone', 'marble', 'granite', 'brick', 'concrete',
+      'flesh', 'skin', 'paper', 'cardboard', 'ceramic', 'glass',
+
+      // Colors (not objects)
+      'black', 'white', 'red', 'blue', 'green', 'yellow', 'orange', 'purple',
+      'brown', 'gray', 'grey', 'pink', 'beige', 'navy', 'maroon',
+
+      // Vague descriptors
+      'outdoor', 'indoor', 'nature', 'landscape', 'scenery', 'view',
+      'close-up', 'closeup', 'detail', 'texture', 'surface', 'background',
+
+      // Animals (if not in your environment)
+      'cat', 'dog', 'puppy', 'kitten', 'bird', 'fish', 'horse', 'cow',
+      'sheep', 'pig', 'chicken', 'rabbit', 'mouse', 'rat', 'hamster',
+      'snake', 'lizard', 'turtle', 'frog', 'insect', 'bug', 'butterfly',
+      'spider', 'ant', 'bee', 'fly', 'animal', 'pet', 'mammal',
+      'carnivore', 'canine', 'feline', 'reptile', 'amphibian',
+
+      // Musical instruments (if not in your environment)
+      'guitar', 'piano', 'keyboard instrument', 'drum', 'violin', 'flute',
+      'saxophone', 'trumpet', 'cello', 'bass', 'musical instrument',
+      'string instrument', 'wind instrument', 'percussion',
+
+      // Generic building/architecture
+      'building', 'house', 'home', 'architecture', 'skyscraper', 'tower',
+      'bridge', 'roof', 'structure', 'construction', 'property',
+
+      // Abstract concepts
+      'lighting', 'shadow', 'reflection', 'darkness', 'brightness',
+      'atmosphere', 'mood', 'style', 'fashion', 'art style',
+
+      // Body parts alone (without person context)
+      'hand', 'arm', 'leg', 'foot', 'finger', 'toe', 'elbow', 'knee',
+      'shoulder', 'neck', 'head', 'face', 'eye', 'nose', 'mouth', 'ear',
+
+      // Weather alone
+      'weather', 'climate', 'temperature', 'wind', 'rain', 'snow',
+
+      // Quality descriptors
+      'new', 'old', 'modern', 'vintage', 'antique', 'contemporary',
+      'traditional', 'classic', 'luxury', 'premium', 'basic',
     ];
 
-    for (var skip in skipWords) {
-      if (lowerLabel.contains(skip)) {
+    for (var pattern in skipPatterns) {
+      if (lowerLabel == pattern ||
+          lowerLabel.contains(' $pattern ') ||
+          lowerLabel.startsWith('$pattern ') ||
+          lowerLabel.endsWith(' $pattern')) {
         return true;
       }
     }
@@ -514,9 +543,16 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
   String _formatLabel(String label) {
     String cleaned = label.toLowerCase().trim();
 
-    // COMPREHENSIVE object mappings
+    if (cleaned.isEmpty || cleaned.length < 2) return '';
+
+    // Comprehensive object mappings
     final mappings = {
-      // Electronics
+      // People
+      'human face': 'Person',
+      'human': 'Person',
+      'people': 'Person',
+
+      // Electronics & Devices
       'television': 'Television',
       'tv': 'Television',
       'television set': 'Television',
@@ -524,27 +560,87 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
       'mobile phone': 'Phone',
       'smartphone': 'Phone',
       'cellular telephone': 'Phone',
+      'iphone': 'Phone',
+      'android': 'Phone',
       'laptop': 'Laptop',
+      'notebook': 'Laptop',
       'computer': 'Computer',
+      'pc': 'Computer',
+      'desktop': 'Computer',
       'keyboard': 'Keyboard',
       'mouse': 'Mouse',
+      'computer mouse': 'Mouse',
       'remote': 'Remote',
       'remote control': 'Remote',
       'monitor': 'Monitor',
+      'display': 'Monitor',
       'screen': 'Screen',
-      // Room Elements - SPECIFIC ONLY
+      'tablet': 'Tablet',
+      'ipad': 'Tablet',
+      'headphones': 'Headphones',
+      'earphones': 'Headphones',
+      'speaker': 'Speaker',
+      'printer': 'Printer',
+
+      // Furniture
+      'chair': 'Chair',
+      'seat': 'Chair',
+      'armchair': 'Armchair',
+      'table': 'Table',
+      'dining table': 'Table',
+      'coffee table': 'Table',
+      'desk': 'Desk',
+      'office desk': 'Desk',
+      'couch': 'Couch',
+      'sofa': 'Couch',
+      'loveseat': 'Couch',
+      'bed': 'Bed',
+      'mattress': 'Bed',
+      'cabinet': 'Cabinet',
+      'cupboard': 'Cabinet',
+      'shelf': 'Shelf',
+      'bookshelf': 'Shelf',
+      'drawer': 'Drawer',
+      'dresser': 'Dresser',
+      'wardrobe': 'Wardrobe',
+      'closet': 'Closet',
+      'furniture': 'Furniture',
+
+      // Room Elements
       'door': 'Door',
+      'doorway': 'Door',
+      'entrance': 'Door',
       'window': 'Window',
       'wall': 'Wall',
       'stairs': 'Stairs',
       'staircase': 'Stairs',
+      'steps': 'Stairs',
       'room': 'Room',
       'office': 'Office',
       'floor': 'Floor',
+      'flooring': 'Floor',
       'ceiling': 'Ceiling',
+      'rug': 'Rug',
+      'carpet': 'Carpet',
+      'curtain': 'Curtain',
+      'drapes': 'Curtain',
+      'blinds': 'Blinds',
 
-      // ONLY GLASS (not materials)
-      'glass': 'Glass',
+      // Kitchen Items
+      'refrigerator': 'Refrigerator',
+      'fridge': 'Refrigerator',
+      'microwave': 'Microwave',
+      'microwave oven': 'Microwave',
+      'oven': 'Oven',
+      'stove': 'Stove',
+      'toaster': 'Toaster',
+      'blender': 'Blender',
+      'coffee maker': 'Coffee maker',
+      'kettle': 'Kettle',
+      'sink': 'Sink',
+      'dishwasher': 'Dishwasher',
+
+      // Food & Drink
       'banana': 'Banana',
       'apple': 'Apple',
       'orange': 'Orange',
@@ -552,115 +648,232 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
       'pizza': 'Pizza',
       'cake': 'Cake',
       'donut': 'Donut',
+      'doughnut': 'Donut',
       'hot dog': 'Hot dog',
       'broccoli': 'Broccoli',
       'carrot': 'Carrot',
-      'cup': 'Cup',
-      'mug': 'Cup',
-      'wine glass': 'Glass',
-      'bottle': 'Bottle',
-      'bowl': 'Bowl',
-      'plate': 'Plate',
-      'fork': 'Fork',
-      'knife': 'Knife',
-      'spoon': 'Spoon',
-      'refrigerator': 'Refrigerator',
-      'fridge': 'Refrigerator',
-      'microwave': 'Microwave',
-      'oven': 'Oven',
-      'toaster': 'Toaster',
-      'sink': 'Sink',
+      'bread': 'Bread',
+      'cheese': 'Cheese',
+      'egg': 'Egg',
+      'salad': 'Salad',
+      'soup': 'Soup',
+      'rice': 'Rice',
+      'pasta': 'Pasta',
+      'burger': 'Burger',
+      'hamburger': 'Burger',
+      'coffee': 'Coffee',
+      'tea': 'Tea',
+      'water': 'Water',
+      'juice': 'Juice',
+      'soda': 'Soda',
+      'beer': 'Beer',
+      'wine': 'Wine',
       'food': 'Food',
+      'meal': 'Meal',
       'drink': 'Drink',
       'beverage': 'Drink',
 
-      // Furniture
-      'chair': 'Chair',
-      'table': 'Table',
-      'dining table': 'Table',
-      'desk': 'Desk',
-      'couch': 'Couch',
-      'sofa': 'Couch',
-      'bed': 'Bed',
-      'cabinet': 'Cabinet',
-      'shelf': 'Shelf',
-      'drawer': 'Drawer',
-      'furniture': 'Furniture',
+      // Tableware
+      'cup': 'Cup',
+      'mug': 'Cup',
+      'coffee cup': 'Cup',
+      'wine glass': 'Wine glass',
+      'glass': 'Glass',
+      'drinking glass': 'Glass',
+      'bottle': 'Bottle',
+      'water bottle': 'Bottle',
+      'bowl': 'Bowl',
+      'plate': 'Plate',
+      'dish': 'Plate',
+      'fork': 'Fork',
+      'knife': 'Knife',
+      'spoon': 'Spoon',
+      'chopsticks': 'Chopsticks',
+      'cutting board': 'Cutting board',
+      'tray': 'Tray',
 
       // Fashion & Accessories
       'backpack': 'Backpack',
+      'rucksack': 'Backpack',
       'handbag': 'Handbag',
+      'purse': 'Handbag',
       'bag': 'Bag',
+      'shopping bag': 'Bag',
+      'luggage': 'Luggage',
+      'suitcase': 'Suitcase',
       'umbrella': 'Umbrella',
       'tie': 'Tie',
-      'suitcase': 'Suitcase',
+      'necktie': 'Tie',
       'shoe': 'Shoe',
+      'shoes': 'Shoe',
+      'sneaker': 'Sneaker',
       'boot': 'Boot',
+      'sandal': 'Sandal',
       'hat': 'Hat',
       'cap': 'Cap',
+      'baseball cap': 'Cap',
       'glasses': 'Glasses',
+      'eyeglasses': 'Glasses',
       'sunglasses': 'Sunglasses',
       'watch': 'Watch',
+      'wristwatch': 'Watch',
       'jewelry': 'Jewelry',
       'ring': 'Ring',
       'necklace': 'Necklace',
+      'bracelet': 'Bracelet',
+      'earring': 'Earring',
       'shirt': 'Shirt',
+      't-shirt': 'T-shirt',
       'pants': 'Pants',
+      'trousers': 'Pants',
+      'jeans': 'Jeans',
       'dress': 'Dress',
+      'skirt': 'Skirt',
       'jacket': 'Jacket',
       'coat': 'Coat',
+      'sweater': 'Sweater',
+      'hoodie': 'Hoodie',
+      'shorts': 'Shorts',
+      'scarf': 'Scarf',
+      'belt': 'Belt',
 
       // Vehicles
       'car': 'Car',
+      'automobile': 'Car',
       'vehicle': 'Car',
       'truck': 'Truck',
+      'van': 'Van',
       'bus': 'Bus',
       'motorcycle': 'Motorcycle',
+      'motorbike': 'Motorcycle',
       'bicycle': 'Bicycle',
       'bike': 'Bicycle',
+      'cycle': 'Bicycle',
+      'scooter': 'Scooter',
       'airplane': 'Airplane',
+      'plane': 'Airplane',
+      'helicopter': 'Helicopter',
       'boat': 'Boat',
       'ship': 'Ship',
+      'yacht': 'Yacht',
       'train': 'Train',
 
-      // Nature
+      // Nature & Outdoors
       'plant': 'Plant',
       'potted plant': 'Plant',
+      'houseplant': 'Plant',
       'flower': 'Flower',
+      'rose': 'Rose',
       'tree': 'Tree',
+      'palm tree': 'Tree',
       'grass': 'Grass',
+      'lawn': 'Grass',
       'leaf': 'Leaf',
+      'leaves': 'Leaf',
       'branch': 'Branch',
+      'bush': 'Bush',
+      'shrub': 'Bush',
       'sky': 'Sky',
       'cloud': 'Cloud',
-      'water': 'Water',
+      'sun': 'Sun',
+      'moon': 'Moon',
+      'star': 'Star',
       'mountain': 'Mountain',
+      'hill': 'Hill',
       'rock': 'Rock',
+      'sand': 'Sand',
+      'beach': 'Beach',
 
-      // Other Common Objects
+      // Common Objects
       'book': 'Book',
+      'notebook': 'Notebook',
+      'magazine': 'Magazine',
+      'newspaper': 'Newspaper',
       'clock': 'Clock',
+      'wall clock': 'Clock',
+      'alarm clock': 'Clock',
       'vase': 'Vase',
       'lamp': 'Lamp',
+      'table lamp': 'Lamp',
+      'floor lamp': 'Lamp',
       'light': 'Light',
+      'light fixture': 'Light',
+      'ceiling fan': 'Fan',
+      'fan': 'Fan',
       'candle': 'Candle',
       'mirror': 'Mirror',
       'pillow': 'Pillow',
+      'cushion': 'Cushion',
       'blanket': 'Blanket',
       'towel': 'Towel',
+      'tissue': 'Tissue',
+      'toilet paper': 'Toilet paper',
+      'soap': 'Soap',
+      'shampoo': 'Shampoo',
+      'toothbrush': 'Toothbrush',
       'brush': 'Brush',
+      'hairbrush': 'Hairbrush',
+      'comb': 'Comb',
       'pen': 'Pen',
       'pencil': 'Pencil',
-      'toy': 'Toy',
+      'marker': 'Marker',
+      'eraser': 'Eraser',
+      'ruler': 'Ruler',
+      'scissors': 'Scissors',
+      'stapler': 'Stapler',
+      'tape': 'Tape',
+      'glue': 'Glue',
+      'paper': 'Paper',
+      'envelope': 'Envelope',
+      'folder': 'Folder',
+      'binder': 'Binder',
+
+      // Sports & Recreation
       'ball': 'Ball',
+      'football': 'Football',
+      'soccer ball': 'Soccer ball',
+      'basketball': 'Basketball',
+      'baseball': 'Baseball',
+      'tennis ball': 'Tennis ball',
+      'racket': 'Racket',
+      'bat': 'Bat',
+      'helmet': 'Helmet',
+
+      // Tools & Equipment
+      'toy': 'Toy',
+      'doll': 'Doll',
+      'teddy bear': 'Teddy bear',
+      'puzzle': 'Puzzle',
+      'game': 'Game',
       'flag': 'Flag',
+      'banner': 'Banner',
       'sign': 'Sign',
+      'signboard': 'Sign',
       'poster': 'Poster',
       'painting': 'Painting',
       'art': 'Art',
+      'artwork': 'Art',
+      'sculpture': 'Sculpture',
       'picture frame': 'Frame',
+      'frame': 'Frame',
+      'photo frame': 'Frame',
       'tool': 'Tool',
+      'hammer': 'Hammer',
+      'screwdriver': 'Screwdriver',
+      'wrench': 'Wrench',
+      'drill': 'Drill',
+      'saw': 'Saw',
       'equipment': 'Equipment',
+      'fire extinguisher': 'Fire extinguisher',
+      'trash can': 'Trash can',
+      'garbage bin': 'Trash can',
+      'recycling bin': 'Recycling bin',
+      'basket': 'Basket',
+      'box': 'Box',
+      'container': 'Container',
+      'jar': 'Jar',
+      'can': 'Can',
+      'package': 'Package',
     };
 
     // Check exact match first
@@ -668,54 +881,127 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
       return mappings[cleaned]!;
     }
 
-    // Check partial matches
+    // Check partial matches (must be significant)
     for (var entry in mappings.entries) {
-      if (cleaned.contains(entry.key)) {
+      if (cleaned == entry.key ||
+          cleaned.contains(' ${entry.key} ') ||
+          cleaned.startsWith('${entry.key} ') ||
+          cleaned.endsWith(' ${entry.key}')) {
         return entry.value;
       }
     }
 
-    // Capitalize first letter for unknown labels
-    if (cleaned.isNotEmpty && cleaned.length > 2) {
+    // Capitalize first letter for unmapped but valid labels
+    if (cleaned.length >= 3) {
       return cleaned[0].toUpperCase() + cleaned.substring(1);
     }
 
-    return cleaned.isNotEmpty
-        ? cleaned[0].toUpperCase() + cleaned.substring(1)
-        : '';
+    return '';
   }
 
-  void _updateDetectionHistory(Map<String, double> currentDetections) {
+  void _updateDetectionHistory(List<Detection> currentDetections) {
     final now = DateTime.now();
 
-    for (var label in currentDetections.keys) {
-      _detectionCount[label] = (_detectionCount[label] ?? 0) + 1;
-      _lastDetectionTime[label] = now;
+    // Update or create history for current detections
+    for (var detection in currentDetections) {
+      if (!_detectionHistory.containsKey(detection.label)) {
+        _detectionHistory[detection.label] = DetectionHistory(
+          label: detection.label,
+          firstSeen: now,
+        );
+      }
+
+      _detectionHistory[detection.label]!.update(detection.confidence, now);
     }
 
+    // Age out old detections
     final keysToRemove = <String>[];
-    _lastDetectionTime.forEach((label, time) {
-      if (now.difference(time).inSeconds > 3) {
-        // Longer memory
+    _detectionHistory.forEach((label, history) {
+      if (now.difference(history.lastSeen).inSeconds > 4) {
         keysToRemove.add(label);
       }
     });
 
     for (var key in keysToRemove) {
-      _detectionCount.remove(key);
-      _lastDetectionTime.remove(key);
+      _detectionHistory.remove(key);
     }
   }
 
-  Map<String, int> _getStableDetections() {
-    final stable = Map<String, int>.from(
-      _detectionCount,
-    )..removeWhere((key, value) => value < 4); // Higher threshold for stability
+  Map<String, DetectionHistory> _getValidatedDetections() {
+    // Only return detections that have been confirmed across multiple frames
+    final validated = <String, DetectionHistory>{};
 
+    _detectionHistory.forEach((label, history) {
+      if (history.frameCount >= _minConfirmationFrames &&
+          history.averageConfidence >= _lowConfidenceThreshold) {
+        validated[label] = history;
+      }
+    });
+
+    // Sort by reliability score (combination of consistency and confidence)
     final sorted =
-        stable.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+        validated.entries.toList()..sort((a, b) {
+          final scoreA = a.value.getReliabilityScore();
+          final scoreB = b.value.getReliabilityScore();
+          return scoreB.compareTo(scoreA);
+        });
 
     return Map.fromEntries(sorted);
+  }
+
+  String _getReliabilityIndicator(DetectionHistory history) {
+    final score = history.getReliabilityScore();
+
+    if (score > 0.85) {
+      return '✓✓✓'; // Very confident
+    } else if (score > 0.70) {
+      return '✓✓'; // Confident
+    } else if (score > 0.55) {
+      return '✓'; // Moderately confident
+    } else {
+      return '·'; // Low confidence
+    }
+  }
+
+  Future<void> _speakDetections(
+    Map<String, DetectionHistory> detections,
+  ) async {
+    if (detections.isEmpty || _isSpeaking) return;
+
+    final now = DateTime.now();
+
+    // Get top 3 most reliable detections
+    final topDetections =
+        detections.entries
+            .take(3)
+            .where((e) => e.value.getReliabilityScore() > 0.60)
+            .map((e) => e.key)
+            .toList();
+
+    if (topDetections.isEmpty) return;
+
+    final textToSpeak = topDetections.join(', ');
+
+    // Only speak if:
+    // 1. Text is different from last spoken
+    // 2. Enough time has passed (7 seconds)
+    if (textToSpeak != _lastSpokenText &&
+        now.difference(_lastSpeechTime).inSeconds > 7) {
+      _lastSpokenText = textToSpeak;
+      _lastSpeechTime = now;
+      _isSpeaking = true;
+
+      try {
+        await _flutterTts.speak(textToSpeak);
+        await Future.delayed(Duration(milliseconds: textToSpeak.length * 100));
+      } catch (e) {
+        print('TTS error: $e');
+      } finally {
+        if (mounted) {
+          setState(() => _isSpeaking = false);
+        }
+      }
+    }
   }
 
   InputImage? _convertToInputImage(CameraImage image) {
@@ -854,7 +1140,7 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
                           ),
                         ),
 
-                        // Object count
+                        // Object count with quality indicator
                         if (_detections.isNotEmpty)
                           Positioned(
                             top: 16,
@@ -874,16 +1160,69 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
                                   ),
                                 ],
                               ),
-                              child: Text(
-                                '${_detections.length} detected',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12,
-                                ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '${_getValidatedDetections().length}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16,
+                                    ),
+                                  ),
+                                  const Text(
+                                    ' validated',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
+
+                        // Quality indicator
+                        Positioned(
+                          bottom: 16,
+                          right: 16,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withOpacity(0.6),
+                              borderRadius: BorderRadius.circular(15),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.verified,
+                                  color:
+                                      _getValidatedDetections().isNotEmpty
+                                          ? Colors.greenAccent
+                                          : Colors.grey,
+                                  size: 16,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'High Accuracy',
+                                  style: TextStyle(
+                                    color:
+                                        _getValidatedDetections().isNotEmpty
+                                            ? Colors.greenAccent
+                                            : Colors.grey,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ],
                     )
                     : const Center(
@@ -911,12 +1250,26 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
             ),
             child: Column(
               children: [
-                Text(
-                  "Detected Objects",
-                  style: myTextStyle18(
-                    fontWeight: FontWeight.bold,
-                    fontColors: Colors.orange,
-                  ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      "Detected Objects",
+                      style: myTextStyle18(
+                        fontWeight: FontWeight.bold,
+                        fontColors: Colors.orange,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Tooltip(
+                      message: 'Validated detections (5+ frames)',
+                      child: Icon(
+                        Icons.info_outline,
+                        size: 18,
+                        color: Colors.orange.withOpacity(0.7),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 10),
 
@@ -950,7 +1303,10 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
                 // Detections display
                 Container(
                   width: double.infinity,
-                  constraints: const BoxConstraints(minHeight: 100),
+                  constraints: const BoxConstraints(
+                    minHeight: 100,
+                    maxHeight: 200,
+                  ),
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: Colors.white,
@@ -959,10 +1315,12 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
                       BoxShadow(color: Colors.black12, blurRadius: 4),
                     ],
                   ),
-                  child: Text(
-                    _detectedObjects,
-                    textAlign: TextAlign.center,
-                    style: myTextStyle18(),
+                  child: SingleChildScrollView(
+                    child: Text(
+                      _detectedObjects,
+                      textAlign: TextAlign.center,
+                      style: myTextStyle18(),
+                    ),
                   ),
                 ),
 
@@ -1000,10 +1358,57 @@ class _ObjectDetectionScreenState extends State<ObjectDetectionScreen> {
   }
 }
 
-// Detection class
+// Enhanced Detection class
 class Detection {
   final String label;
   final double confidence;
 
   Detection({required this.label, required this.confidence});
+}
+
+// Detection history tracking class
+class DetectionHistory {
+  final String label;
+  final DateTime firstSeen;
+  DateTime lastSeen;
+  int frameCount;
+  double totalConfidence;
+  double maxConfidence;
+  double minConfidence;
+
+  DetectionHistory({required this.label, required this.firstSeen})
+    : lastSeen = firstSeen,
+      frameCount = 1,
+      totalConfidence = 0.0,
+      maxConfidence = 0.0,
+      minConfidence = 1.0;
+
+  void update(double confidence, DateTime timestamp) {
+    frameCount++;
+    lastSeen = timestamp;
+    totalConfidence += confidence;
+    maxConfidence = confidence > maxConfidence ? confidence : maxConfidence;
+    minConfidence = confidence < minConfidence ? confidence : minConfidence;
+  }
+
+  double get averageConfidence => totalConfidence / frameCount;
+
+  double get consistencyScore {
+    // How consistent the confidence values are (0-1)
+    final range = maxConfidence - minConfidence;
+    return 1.0 - (range / 2.0); // Lower range = higher consistency
+  }
+
+  double getReliabilityScore() {
+    // Combine multiple factors for overall reliability
+    final confidenceWeight = 0.50;
+    final consistencyWeight = 0.30;
+    final persistenceWeight = 0.20;
+
+    final normalizedFrameCount = (frameCount / 20.0).clamp(0.0, 1.0);
+
+    return (averageConfidence * confidenceWeight) +
+        (consistencyScore * consistencyWeight) +
+        (normalizedFrameCount * persistenceWeight);
+  }
 }
